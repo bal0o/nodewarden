@@ -124,7 +124,7 @@ interface CipherOwner {
 }
 
 function buildImportedCipher(c: ImportedCipher, owner: CipherOwner, folderId: string | null, now: string): Cipher {
-  const login = readAliasedImportProp<any | null>(c, ['login', 'Login']);
+  const login = normalizeCipherLoginForStorage(readAliasedImportProp<any | null>(c, ['login', 'Login']));
   const card = readAliasedImportProp<any | null>(c, ['card', 'Card']);
   const identity = readAliasedImportProp<any | null>(c, ['identity', 'Identity']);
   const secureNote = readAliasedImportProp<any | null>(c, ['secureNote', 'SecureNote']);
@@ -212,7 +212,7 @@ function buildImportedCipher(c: ImportedCipher, owner: CipherOwner, folderId: st
     archivedAt: null,
     deletedAt: null,
   };
-  cipher.login = normalizeCipherLoginForStorage(cipher.login);
+  delete cipher.Login;
   return cipher;
 }
 
