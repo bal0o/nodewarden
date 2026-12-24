@@ -96,7 +96,6 @@ async function processAttachmentUpload(
   attachment: Attachment,
   cipherId: string
 ): Promise<Response> {
-  const storage = new StorageService(env.DB);
   const maxFileSize = getBlobStorageMaxBytes(env, LIMITS.attachment.maxFileSizeBytes);
   const upload = await parseDirectUploadPayload(request, {
     expectedSize: Number(attachment.size) || 0,
@@ -129,13 +128,9 @@ async function processAttachmentUpload(
     return errorResponse('Attachment storage is not configured', 500);
   }
 
-  if (upload.size !== attachment.size) {
-    attachment.size = upload.size;
-    attachment.sizeName = formatSize(upload.size);
-    await storage.saveAttachment(attachment);
-  }
-
-  await touchCipherAndPublish(request, env, storage, cipher);
+  // The metadata response already supplied the cipher revision used by the
+  // client. Uploading the bytes completes that attachment without editing it.
+  await publishCipherEvent(request, env, new StorageService(env.DB), cipher, 'update');
 
   return new Response(null, { status: 201 });
 }
@@ -449,9 +444,7 @@ export async function handleDeleteAttachment(
   const cipherResponse = cipherToResponse(updated.cipher, attachments, { access: updated.access });
 
   return jsonResponse({
-    Cipher: cipherResponse,
     cipher: cipherResponse,
-    Object: 'deleteAttachment',
     object: 'deleteAttachment',
   });
 }

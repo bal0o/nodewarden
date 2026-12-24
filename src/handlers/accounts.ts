@@ -496,7 +496,11 @@ export async function handleGetProfile(request: Request, env: Env, userId: strin
   const storage = new StorageService(env.DB);
   const user = await storage.getUserById(userId);
   if (!user) return errorResponse('User not found', 404);
-  return jsonResponse(buildProfileResponse(user, await loadProfileOrganizations(new OrganizationStore(env.DB), userId)));
+  const [organizations, hasTwoFactorPasskey] = await Promise.all([
+    loadProfileOrganizations(new OrganizationStore(env.DB), userId),
+    storage.countAccountPasskeyCredentialsByUserId(userId, 'twoFactor').then((count) => count > 0),
+  ]);
+  return jsonResponse(buildProfileResponse(user, organizations, hasTwoFactorPasskey));
 }
 
 // PUT /api/accounts/profile
@@ -535,7 +539,11 @@ export async function handleUpdateProfile(request: Request, env: Env, userId: st
     },
   });
 
-  return jsonResponse(buildProfileResponse(user, await loadProfileOrganizations(new OrganizationStore(env.DB), userId)));
+  const [organizations, hasTwoFactorPasskey] = await Promise.all([
+    loadProfileOrganizations(new OrganizationStore(env.DB), userId),
+    storage.countAccountPasskeyCredentialsByUserId(userId, 'twoFactor').then((count) => count > 0),
+  ]);
+  return jsonResponse(buildProfileResponse(user, organizations, hasTwoFactorPasskey));
 }
 
 // PUT/POST /api/accounts/verify-devices
@@ -1475,6 +1483,7 @@ export async function handleRecoverTwoFactor(request: Request, env: Env): Promis
   user.updatedAt = new Date().toISOString();
   await storage.saveUser(user);
   await storage.deleteRefreshTokensByUserId(user.id);
+  await storage.deleteTrustedTwoFactorTokensByUserId(user.id);
   AuthService.invalidateUserCache(user.id);
   await rateLimit.clearLoginAttempts(recoverLimitKey);
   await safeWriteAuditEvent(env, {
@@ -1504,6 +1513,46 @@ export async function handleGetRevisionDate(request: Request, env: Env, userId: 
   // Return as milliseconds timestamp (Bitwarden format)
   const timestamp = new Date(revisionDate).getTime();
   return jsonResponse(timestamp);
+}
+
+// POST /api/accounts/key-management/user-key-id
+// Bitwarden clients (bw CLI >= 2026.9) record the id of the current user key once
+// after login and fail the login when this endpoint is missing. The id is
+// client-reported metadata; it cannot decrypt anything.
+export async function handleSetUserKeyId(request: Request, env: Env, userId: string): Promise<Response> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return errorResponse('Invalid JSON', 400);
+  }
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    return errorResponse('Request body must be a JSON object', 400);
+  }
+  const payload = body as Record<string, unknown>;
+  const userKeyId = payload.userKeyId ?? payload.UserKeyId;
+  if (typeof userKeyId !== 'string' || !/^[0-9a-f]{32}$/.test(userKeyId)) {
+    return errorResponse('userKeyId must be a 32-character lowercase hex string', 400);
+  }
+
+  const storage = new StorageService(env.DB);
+  const user = await storage.getUserById(userId);
+  if (!user) return errorResponse('User not found', 404);
+  if (user.userKeyId === userKeyId) return new Response(null, { status: 200 });
+  if (user.userKeyId) {
+    return errorResponse('User key id is already set.', 400);
+  }
+  if (!(await storage.setUserKeyId(userId, userKeyId))) {
+    // Another client may have recorded the same id after our initial read.
+    const currentUser = await storage.getUserById(userId);
+    if (!currentUser) return errorResponse('User not found', 404);
+    if (currentUser.userKeyId === userKeyId) return new Response(null, { status: 200 });
+    return errorResponse('User key id is already set.', 400);
+  }
+
+  // /api/sync is cached per revision date; bump it so the next sync carries the id.
+  await storage.updateRevisionDate(userId);
+  return new Response(null, { status: 200 });
 }
 
 // POST /api/accounts/verify-password

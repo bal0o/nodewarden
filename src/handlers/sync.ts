@@ -25,13 +25,14 @@ function buildSyncCacheRequest(
   userId: string,
   revisionDate: string,
   accountPasskeyCacheTag: string,
+  hasTwoFactorPasskey: boolean,
   excludeDomains: boolean,
   excludeSends: boolean,
   preserveRepairableUris: boolean
 ): Request {
   const url = new URL(request.url);
   const cacheUrl = new URL(
-    `/__nodewarden/cache/sync/${encodeURIComponent(userId)}/${encodeURIComponent(revisionDate)}/${encodeURIComponent(accountPasskeyCacheTag)}/${excludeDomains ? '1' : '0'}/${excludeSends ? '1' : '0'}/${preserveRepairableUris ? '1' : '0'}`,
+    `/__nodewarden/cache/sync/${encodeURIComponent(userId)}/${encodeURIComponent(revisionDate)}/${encodeURIComponent(accountPasskeyCacheTag)}/${hasTwoFactorPasskey ? '1' : '0'}/${excludeDomains ? '1' : '0'}/${excludeSends ? '1' : '0'}/${preserveRepairableUris ? '1' : '0'}`,
     url.origin
   );
   return new Request(cacheUrl.toString(), { method: 'GET' });
@@ -62,10 +63,12 @@ export async function handleSync(request: Request, env: Env, userId: string): Pr
     return errorResponse('User not found', 404);
   }
 
-  const [revisionDate, accountPasskeys] = await Promise.all([
+  const [revisionDate, accountPasskeys, twoFactorPasskeyCount] = await Promise.all([
     storage.getRevisionDate(userId),
     storage.getAccountPasskeyCredentialsByUserId(userId),
+    storage.countAccountPasskeyCredentialsByUserId(userId, 'twoFactor'),
   ]);
+  const hasTwoFactorPasskey = twoFactorPasskeyCount > 0;
   const accountPasskeyCacheTag = accountPasskeys
     .map((credential) => [
       credential.id,
@@ -74,7 +77,7 @@ export async function handleSync(request: Request, env: Env, userId: string): Pr
       credential.encryptedUserKey && credential.encryptedPublicKey && credential.encryptedPrivateKey ? '1' : '0',
     ].join(':'))
     .join(',');
-  const cacheRequest = buildSyncCacheRequest(request, userId, revisionDate, accountPasskeyCacheTag, excludeDomains, excludeSends, preserveRepairableUris);
+  const cacheRequest = buildSyncCacheRequest(request, userId, revisionDate, accountPasskeyCacheTag, hasTwoFactorPasskey, excludeDomains, excludeSends, preserveRepairableUris);
   const cachedResponse = await readSyncCache(cacheRequest);
   if (cachedResponse) {
     return cachedResponse;
@@ -99,7 +102,7 @@ export async function handleSync(request: Request, env: Env, userId: string): Pr
   const userDecryptionOptions = buildUserDecryptionOptions(user, webAuthnPrfOptions[0] || null);
   const validFolderIds = new Set(folders.map((folder) => folder.id));
 
-  const profile: ProfileResponse = buildProfileResponse(user, organizations);
+  const profile: ProfileResponse = buildProfileResponse(user, organizations, hasTwoFactorPasskey);
 
   const cipherResponses: CipherResponse[] = [];
   for (const { cipher, access } of resolvedCiphers) {
@@ -147,6 +150,7 @@ export async function handleSync(request: Request, env: Env, userId: string): Pr
       WebAuthnPrfOption: webAuthnPrfOptions[0] || null,
       WebAuthnPrfOptions: webAuthnPrfOptions,
       V2UpgradeToken: null,
+      UserKeyId: user.userKeyId ?? null,
       Object: 'userDecryption',
     },
     UserDecryptionOptions: userDecryptionOptions,
